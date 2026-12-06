@@ -15,7 +15,7 @@
   function migrate(d) {
     d = d || {};
     const t = R.todayIso();
-    return Object.assign({ entries: [], startDate: t, created: t, profile: {}, periods: [], moods: {}, wishes: [], prefs: [], dates: [], gifts: [], tags: [] }, d, { profile: Object.assign({ name: 'Юля', together: '', cycleLen: 28, periodLen: 5, giftEvery: 14 }, d.profile || {}) });
+    return Object.assign({ entries: [], startDate: t, created: t, profile: {}, periods: [], moods: {}, wishes: [], prefs: [], dates: [], gifts: [], tags: [], absences: [] }, d, { profile: Object.assign({ name: 'Юля', together: '', cycleLen: 28, periodLen: 5, giftEvery: 14 }, d.profile || {}) });
   }
   let pinBuf = '', pinMode = null, pinFirst = '', pinErr = '';
 
@@ -134,17 +134,27 @@
     const t = R.todayIso();
     const sg = R.suggestions(data, t);
     const f = sg.forecast, c = sg.cycle, name = esc(data.profile.name || 'Она');
+    const ic = R.intimacyChance(data, t), lg = R.letGo(data, t), dd = R.doDont(data, t);
     let html = '<h1>' + name + ' сегодня</h1>';
     const cycleLine = c.known ? ('День цикла ' + c.day + ' · ' + R.PHASES[c.phase] + (c.late ? ' · задержка ' + days(c.late) : ' · до месячных ' + days(Math.max(0, c.daysToNext)))) : 'Цикл не отмечен: добавьте дату начала месячных в календаре';
     html += '<div class="card" style="text-align:center">' + avatar(f.score, f.phase) +
       '<h2 style="margin:6px 0 2px">' + (f.logged ? 'Настроение: ' : 'Скорее всего, настроение ') + R.moodLabel(f.score) + '</h2>' +
       '<div class="small muted">' + (f.logged ? 'отмечено сегодня' : 'уверенность ' + f.confidence + (f.reasons.length ? ': ' + esc(f.reasons.join('; ')) : '')) + '</div>' +
       '<div class="small" style="margin-top:8px">' + cycleLine + '</div>' +
+      '<div class="kpis" style="grid-template-columns:1fr 1fr;margin-top:12px;text-align:left">' +
+      '<div class="kpi"><b>' + (ic.p === null ? '—' : Math.round(ic.p * 100) + '%') + '</b><span class="small muted">вероятность близости сегодня</span></div>' +
+      '<div class="kpi"><b>' + Math.round(lg.p * 100) + '%</b><span class="small muted">отпустит спокойно сегодня</span></div></div>' +
+      '<div class="small muted" style="margin-top:6px;text-align:left">' + esc((ic.reasons || []).join('; ')) + '</div>' +
       '<div class="row" style="margin-top:12px"><button class="btn primary block" id="logDay">Отметить её день</button></div>' +
-      '<div class="row" style="margin-top:8px"><button class="btn" style="flex:1" id="addYes">Близость</button><button class="btn" style="flex:1" id="addGift">Подарил, порадовал</button></div></div>';
+      '<div class="row" style="margin-top:8px"><button class="btn" style="flex:1" id="addYes">Близость</button><button class="btn" style="flex:1" id="addGift">Подарок</button><button class="btn" style="flex:1" id="addAbs">Отлучка</button></div></div>';
+    html += '<div class="card"><h2>Стоит</h2><ul class="dl">' + (dd.dos.length ? dd.dos.map((x) => '<li>' + esc(x) + '</li>').join('') : '<li class="muted">Особых рекомендаций нет</li>') + '</ul>' +
+      '<h2 style="margin-top:12px">Не стоит</h2><ul class="dl no">' + (dd.donts.length ? dd.donts.map((x) => '<li>' + esc(x) + '</li>').join('') : '<li class="muted">Ограничений по вашим данным нет</li>') + '</ul></div>';
+    const bd = R.bestDayToGo(data, t, 7);
+    const planned = data.absences.filter((a) => a.date >= t).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, 3);
+    html += '<div class="card"><h2>Отлучки</h2><div class="small">Лучший день, чтобы уйти по своим делам на этой неделе: <b>' + R.human(bd.date) + '</b> (' + Math.round(bd.p * 100) + '%).</div>' +
+      (planned.length ? '<div class="list" style="margin-top:6px">' + planned.map(absRow).join('') + '</div>' : '') + '</div>';
     html += '<div class="card"><h2>Цветы сегодня?</h2><div class="small">' + (sg.flowersToday ? '<b>Да.</b> ' : '<b>Можно не сегодня.</b> ') +
       (sg.sinceGift === null ? 'Знаков внимания ещё не отмечено.' : 'Последний знак внимания ' + (sg.sinceGift === 0 ? 'сегодня' : days(sg.sinceGift) + ' назад') + '.') + '</div></div>';
-    if (sg.items.length) html += '<div class="card"><h2>Что можно сделать</h2><div class="list">' + sg.items.map((x) => '<div class="it" style="display:block"><b>' + esc(x.title) + '</b><div class="small muted">' + esc(x.text) + '</div></div>').join('') + '</div></div>';
     const mem = R.onThisDay(data.dates.concat(data.gifts.map((g) => ({ title: 'Подарок: ' + g.what, date: g.date }))), t, 3);
     if (mem.length) html += '<div class="card"><h2>В эти дни раньше</h2><div class="list">' + mem.map((m) => '<div class="it"><div>' + esc(m.title) + '</div><div class="small muted">' + m.yearsAgo + ' ' + R.plural(m.yearsAgo, 'год', 'года', 'лет') + ' назад</div></div>').join('') + '</div></div>';
     const up = R.upcoming(data.dates, t, 60);
@@ -153,6 +163,8 @@
     document.getElementById('logDay').onclick = () => daySheetLog(t);
     document.getElementById('addYes').onclick = () => editSheet({ type: 'yes', date: t });
     document.getElementById('addGift').onclick = () => giftSheet({ date: t });
+    document.getElementById('addAbs').onclick = () => absSheet({ date: t });
+    bindAbs();
   }
 
   // ---------- её день: настроение, поводы, месячные ----------
@@ -218,21 +230,26 @@
       else if (predicted.has(ds) && ds >= today) style = 'border:2px dashed var(--period-line);background:transparent';
       const cls = ['d', ds === today ? 'today' : '', ds > today ? 'future' : ''].join(' ');
       cells += '<div class="' + cls + '" style="' + style + '" data-date="' + ds + '"><span>' + d + '</span><span class="marks">' +
-        (md ? '<i style="background:' + MOOD_COLORS[md.mood] + '"></i>' : '') + (yes[ds] ? '<i class="heart"></i>' : '') + (marks.has(ds) ? '<i class="star"></i>' : '') + '</span></div>';
+        (md ? '<i style="background:' + MOOD_COLORS[md.mood] + '"></i>' : '') + (yes[ds] ? '<i class="heart"></i>' : '') + (marks.has(ds) ? '<i class="star"></i>' : '') +
+        (R.absOn(data.absences, 'me', ds) ? '<i class="sq me"></i>' : '') + (R.absOn(data.absences, 'her', ds) ? '<i class="sq her"></i>' : '') + '</span></div>';
     }
     app.innerHTML = '<h1>Календарь</h1><div class="card">' +
       '<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">' +
       '<button class="btn" id="prev" aria-label="Предыдущий месяц">‹</button><b>' + R.MONTHS[m - 1][0].toUpperCase() + R.MONTHS[m - 1].slice(1) + ' ' + y + '</b><button class="btn" id="next" aria-label="Следующий месяц">›</button></div>' +
       '<div class="cal">' + cells + '</div>' +
-      '<div class="legend"><span><i style="background:var(--period)"></i>месячные</span><span><i style="border:2px dashed var(--period-line)"></i>прогноз</span><span><i style="background:' + MOOD_COLORS[4] + ';border-radius:50%"></i>настроение</span><span><i style="background:var(--accent);border-radius:50%"></i>близость</span><span><i style="background:var(--warn);border-radius:50%"></i>дата, подарок</span></div>' +
-      '<div class="small muted" style="margin-top:10px">Близость за месяц: ' + monthYes + '. Нажмите на день, чтобы отметить настроение, месячные или близость.</div></div>' + nav();
+      '<div class="legend"><span><i style="background:var(--period)"></i>месячные</span><span><i style="border:2px dashed var(--period-line)"></i>прогноз</span><span><i style="background:' + MOOD_COLORS[4] + ';border-radius:50%"></i>настроение</span><span><i style="background:var(--accent);border-radius:50%"></i>близость</span><span><i style="background:var(--warn);border-radius:50%"></i>дата, подарок</span><span><i style="background:#4f86c6"></i>я не дома</span><span><i style="background:#d46a8c"></i>её нет дома</span></div>' +
+      '<div class="small muted" style="margin-top:10px">Близость за месяц: ' + monthYes + '. Нажмите на день, чтобы отметить настроение, месячные, близость или отлучку.</div></div>' +
+      '<div class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Отлучки</h2><button class="btn primary" id="absAdd">Добавить</button></div>' +
+      (function () { const l = data.absences.slice().sort(byDateDesc).slice(0, 10); return l.length ? '<div class="list" style="margin-top:8px">' + l.map(absRow).join('') + '</div>' : '<div class="small muted" style="margin-top:8px">Ваши вечера с друзьями, спорт, командировки и её встречи с подругами, поездки. Можно заносить заранее: приложение оценит, насколько спокойно она отпустит.</div>'; })() + '</div>' + nav();
     const mv = (n) => { const d = new Date(y, m - 1 + n, 1); calMonth = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); renderCal(); };
     document.getElementById('prev').onclick = () => mv(-1);
     document.getElementById('next').onclick = () => mv(1);
     app.querySelectorAll('.d[data-date]').forEach((el) => el.onclick = () => daySheet(el.dataset.date));
+    document.getElementById('absAdd').onclick = () => absSheet({});
+    bindAbs();
   }
   function daySheet(date) {
-    if (date > R.todayIso()) return toast('Этот день ещё не наступил');
+    if (date > R.todayIso()) return absSheet({ date });
     const md = data.moods[date];
     const list = data.entries.filter((e) => e.date === date);
     const gifts = data.gifts.filter((g) => g.date === date);
@@ -241,11 +258,15 @@
     if (data.periods.some((p) => p.start === date)) html += '<div class="small" style="margin-top:6px">Начало месячных</div>';
     if (gifts.length) html += '<div class="small" style="margin-top:6px">Подарок: ' + esc(gifts.map((g) => g.what).join(', ')) + '</div>';
     if (list.length) html += '<div class="list" style="margin-top:8px">' + list.map(entryRow).join('') + '</div>';
-    html += '<div class="row" style="margin-top:12px"><button class="btn primary" id="dMood">Её день</button><button class="btn" id="dYes">Близость</button><button class="btn" id="dGift">Подарок</button><button class="btn" id="dClose">Закрыть</button></div>';
+    const abs = data.absences.filter((a) => a.date <= date && (a.endDate || a.date) >= date);
+    if (abs.length) html += '<div class="list" style="margin-top:8px">' + abs.map(absRow).join('') + '</div>';
+    html += '<div class="row" style="margin-top:12px"><button class="btn primary" id="dMood">Её день</button><button class="btn" id="dYes">Близость</button><button class="btn" id="dGift">Подарок</button><button class="btn" id="dAbs">Отлучка</button><button class="btn" id="dClose">Закрыть</button></div>';
     openSheet(html);
     document.getElementById('dMood').onclick = () => daySheetLog(date);
     document.getElementById('dYes').onclick = () => editSheet({ type: 'yes', date });
     document.getElementById('dGift').onclick = () => giftSheet({ date });
+    document.getElementById('dAbs').onclick = () => absSheet({ date });
+    bindAbs();
     document.getElementById('dClose').onclick = closeSheet;
     document.querySelectorAll('.sheet .it[data-id]').forEach((el) => el.onclick = () => editSheet(data.entries.find((x) => x.id === el.dataset.id)));
   }
@@ -293,6 +314,53 @@
       if (del) del.onclick = () => confirmSheet('Удалить запись за ' + R.human(e.date) + '?', 'Удалить', async () => {
         data.entries = data.entries.filter((x) => x.id !== e.id); await persist(); toast('Удалено'); render();
       });
+    };
+    draw();
+  }
+
+  // ---------- отлучки ----------
+  const REACT = { ok: 'спокойно', meh: 'так себе', bad: 'недовольна' };
+  function absRow(a) {
+    const k = (R.ABS_KIND[a.who] || {})[a.kind] || a.kind;
+    const period = a.endDate && a.endDate > a.date ? R.human(a.date) + ' – ' + R.human(a.endDate) : R.human(a.date);
+    return '<div class="it" data-a="' + a.id + '" style="cursor:pointer"><div><div>' + (a.who === 'me' ? 'Я' : esc(data.profile.name)) + ': ' + esc(k) + (a.with ? ' (' + esc(a.with) + ')' : '') + '</div>' +
+      '<div class="small muted">' + [a.where && esc(a.where), a.reaction && (a.who === 'me' ? 'она: ' : 'я: ') + REACT[a.reaction]].filter(Boolean).join(' · ') + '</div></div><div class="small muted">' + period + '</div></div>';
+  }
+  function bindAbs() { document.querySelectorAll('[data-a]').forEach((el) => el.onclick = () => absSheet(data.absences.find((x) => x.id === el.dataset.a))); }
+  function absSheet(src) {
+    const a = Object.assign({ id: null, who: 'me', date: R.todayIso(), endDate: '', kind: 'friends', with: '', where: '', note: '', reaction: null }, src);
+    const isNew = !a.id;
+    const draw = () => {
+      const kinds = R.ABS_KIND[a.who];
+      if (!kinds[a.kind]) a.kind = Object.keys(kinds)[0];
+      const lg = a.who === 'me' ? R.letGo(data, a.date, a.kind, a.with) : null;
+      openSheet('<h2>' + (isNew ? 'Отлучка' : 'Отлучка') + '</h2>' +
+        seg('who', [['me', 'Я ухожу'], ['her', esc(data.profile.name) + ' уходит']], a.who) +
+        '<label class="f">Куда, зачем</label>' + seg('kind', Object.entries(kinds), a.kind) +
+        '<label class="f">С кем</label><input id="aWith" type="text" class="inp" value="' + esc(a.with) + '" placeholder="Саша и Дима, коллеги, подруги">' +
+        '<label class="f">Где (необязательно)</label><input id="aWhere" type="text" class="inp" value="' + esc(a.where) + '">' +
+        '<div class="row"><div style="flex:1"><label class="f">С</label><input type="date" id="aDate" value="' + a.date + '"></div><div style="flex:1"><label class="f">По (если несколько дней)</label><input type="date" id="aEnd" value="' + esc(a.endDate) + '"></div></div>' +
+        (lg ? '<div class="card" style="margin:12px 0 0;padding:12px"><b>Отпустит спокойно: ' + Math.round(lg.p * 100) + '%</b><div class="small muted">' + esc(lg.reasons.join('; ')) + '</div></div>' : '') +
+        (a.date <= R.todayIso() ? '<label class="f">' + (a.who === 'me' ? 'Как она отнеслась' : 'Как я к этому отнёсся') + '</label>' + seg('reaction', [['ok', 'Спокойно'], ['meh', 'Так себе'], ['bad', a.who === 'me' ? 'Недовольна' : 'Недоволен']], a.reaction) : '') +
+        '<label class="f">Заметка</label><textarea id="aNote">' + esc(a.note) + '</textarea>' +
+        '<div class="row" style="margin-top:14px"><button class="btn primary" id="aSave">Сохранить</button><button class="btn" id="aCancel">Отмена</button>' + (isNew ? '' : '<button class="btn danger" id="aDel">Удалить</button>') + '</div>');
+      const keep = () => { a.with = document.getElementById('aWith').value; a.where = document.getElementById('aWhere').value; a.date = document.getElementById('aDate').value || a.date; a.endDate = document.getElementById('aEnd').value; a.note = document.getElementById('aNote').value; };
+      document.querySelectorAll('.sheet .seg').forEach((sg) => sg.querySelectorAll('button').forEach((b) => b.onclick = () => {
+        keep(); const n = sg.dataset.name, v = b.dataset.v;
+        if (n === 'reaction') a.reaction = a.reaction === v ? null : v; else a[n] = v;
+        draw();
+      }));
+      ['aDate', 'aWith'].forEach((id) => { document.getElementById(id).onchange = () => { keep(); draw(); }; });
+      document.getElementById('aCancel').onclick = closeSheet;
+      document.getElementById('aSave').onclick = async () => {
+        keep(); a.with = a.with.trim(); a.where = a.where.trim(); a.note = a.note.trim();
+        if (a.endDate && a.endDate < a.date) return toast('Дата окончания раньше начала');
+        if (a.date > R.todayIso()) a.reaction = null;
+        if (isNew) { a.id = uid(); data.absences.push(a); } else data.absences[data.absences.findIndex((x) => x.id === a.id)] = a;
+        await persist(); closeSheet(); toast('Сохранено'); render();
+      };
+      const del = document.getElementById('aDel');
+      if (del) del.onclick = async () => { data.absences = data.absences.filter((x) => x.id !== a.id); await persist(); closeSheet(); render(); };
     };
     draw();
   }
@@ -469,6 +537,17 @@
       kpi(s.typicalGap === null ? '—' : R.fmt(s.typicalGap, 1), 'обычная пауза, дней') + kpi(s.yearCount, 'с начала года') +
       '</div><h2 style="margin-top:14px;font-size:16px">По месяцам</h2>' + chart(s.months) +
       '<div class="small muted">Пунктир — ориентир «раз в неделю». ' + (s.initTotal ? 'Инициатива за 90 дней: я ' + Math.round(s.init.me / s.initTotal * 100) + '%, обоюдно ' + Math.round(s.init.both / s.initTotal * 100) + '%, она ' + Math.round(s.init.her / s.initTotal * 100) + '%. ' : '') + '«Не сложилось» за 4 недели: ' + s.miss28 + '.</div></div>';
+    // отлучки
+    const as = R.absenceStats(data, t);
+    const cmp = (a, b) => (a === null || b === null ? '' : (a - b >= 0.15 ? ' (выше обычного ' + R.fmt(b, 1) + ')' : b - a >= 0.15 ? ' (ниже обычного ' + R.fmt(b, 1) + ')' : ' (как обычно)'));
+    html += '<div class="card"><h2>Отлучки и отношения</h2><div class="kpis">' +
+      kpi(as.me30 + ' / ' + as.her30, 'отлучек за 30 дней: мои / её') + kpi(as.meDays30 + ' / ' + as.herDays30, 'дней вне дома: мои / её') +
+      kpi(as.okShare === null ? '—' : Math.round(as.okShare * 100) + '%', 'отпускала спокойно (' + as.reactedN + ' оценок за 90 дн.)') + kpi(as.lastMe ? days(R.diffDays(t, as.lastMe)) : '—', 'с моей последней отлучки') + '</div>' +
+      (as.meKinds.length ? '<div class="small" style="margin-top:10px"><b>Мои, 90 дней:</b> ' + as.meKinds.map(([k, n]) => esc(k) + ' ' + n).join(', ') + '</div>' : '') +
+      (as.herKinds.length ? '<div class="small" style="margin-top:4px"><b>Её, 90 дней:</b> ' + as.herKinds.map(([k, n]) => esc(k) + ' ' + n).join(', ') + '</div>' : '') +
+      '<div class="small" style="margin-top:10px"><b>Её настроение в день моей отлучки и на следующий:</b> ' + (as.moodAfterMe === null ? 'нет данных' : R.fmt(as.moodAfterMe, 1) + cmp(as.moodAfterMe, as.moodBase) + ', отметок ' + as.moodAfterMeN) + '</div>' +
+      '<div class="small" style="margin-top:4px"><b>Её настроение после её встреч и поездок:</b> ' + (as.moodAfterHer === null ? 'нет данных' : R.fmt(as.moodAfterHer, 1) + cmp(as.moodAfterHer, as.moodBase) + ', отметок ' + as.moodAfterHerN) + '</div>' +
+      '<div class="small" style="margin-top:4px"><b>Близость в 3 дня после моих отлучек:</b> ' + (as.intimAfterMe === null ? 'нет данных' : Math.round(as.intimAfterMe * 100) + '% дней, обычно ' + Math.round(as.intimBase * 100) + '%') + '</div></div>';
     // история
     const tog = R.togetherFor(data.profile.together, t);
     const yr = t.slice(0, 4);
@@ -520,7 +599,7 @@
       '<div class="row" style="margin-top:10px"><button class="btn" id="sExp">Сохранить копию</button><button class="btn" id="sImp">Восстановить из копии</button></div>' +
       '<input type="file" id="sFile" accept=".json,application/json" hidden></div>' +
       '<div class="card"><h2>Удаление</h2><button class="btn danger" id="sWipe">Удалить все данные</button></div>' +
-      '<div class="small muted" style="text-align:center">Ритм v0.2</div>' + nav();
+      '<div class="small muted" style="text-align:center">Ритм v0.3</div>' + nav();
     document.getElementById('sSave').onclick = async () => {
       const num = (id, lo, hi, def) => { const v = Number(document.getElementById(id).value); return v >= lo && v <= hi ? v : def; };
       p.name = document.getElementById('sName').value.trim() || 'Она';

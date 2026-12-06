@@ -308,6 +308,124 @@
     return { forecast: f, cycle: cyc, items: out.slice(0, 4), flowersToday, sinceGift };
   }
 
+  // ---------- отлучки ----------
+  // absences: [{id, who:'me'|'her', date, endDate, kind, with, where, note, reaction:'ok'|'meh'|'bad'|null}]
+  const ABS_KIND = {
+    me: { friends: 'Друзья', sport: 'Спорт', hobby: 'Хобби', work: 'Работа допоздна', trip: 'Командировка', family: 'Родные', other: 'Другое' },
+    her: { friends: 'Подруги', trip: 'Командировка', business: 'Бизнес-встреча', sport: 'Спорт', family: 'Родные', other: 'Другое' },
+  };
+  function absDays(a) { return a.endDate && a.endDate > a.date ? diffDays(a.endDate, a.date) + 1 : 1; }
+  function absOn(absences, who, date) { return (absences || []).some((a) => a.who === who && a.date <= date && (a.endDate || a.date) >= date); }
+  function absIn(absences, who, from, to) { return (absences || []).filter((a) => a.who === who && a.date >= from && a.date <= to); }
+  function absenceStats(data, today) {
+    today = today || todayIso();
+    const ab = data.absences || [], moods = data.moods || {};
+    const f30 = addDays(today, -29), f90 = addDays(today, -89);
+    const sum = (arr) => arr.reduce((n, a) => n + absDays(a), 0);
+    const me30 = absIn(ab, 'me', f30, today), her30 = absIn(ab, 'her', f30, today);
+    const me90 = absIn(ab, 'me', f90, today), her90 = absIn(ab, 'her', f90, today);
+    const kinds = (arr, who) => { const o = {}; arr.forEach((a) => { const k = ABS_KIND[who][a.kind] || a.kind; o[k] = (o[k] || 0) + 1; }); return Object.entries(o).sort((x, y) => y[1] - x[1]); };
+    const reacted = me90.filter((a) => a.reaction);
+    const okShare = reacted.length ? reacted.filter((a) => a.reaction === 'ok').length / reacted.length : null;
+    // влияние: её настроение в день и на следующий день после моих отлучек
+    const allMood = Object.keys(moods).filter((d) => d >= f90 && d <= today).map((d) => moods[d].mood);
+    const base = avgOf(allMood);
+    const after = [];
+    me90.forEach((a) => { [0, 1].forEach((i) => { const d = addDays(a.endDate || a.date, i); if (moods[d]) after.push(moods[d].mood); }); });
+    const herAfter = [];
+    her90.forEach((a) => { const d = addDays(a.endDate || a.date, 1); if (moods[d]) herAfter.push(moods[d].mood); });
+    // близость в течение 3 дней после моих отлучек против обычной частоты
+    const yes = (data.entries || []).filter((e) => e.type === 'yes');
+    const yesSet = new Set(yes.map((e) => e.date));
+    let win = 0, hit = 0;
+    me90.forEach((a) => { for (let i = 1; i <= 3; i++) { const d = addDays(a.endDate || a.date, i); if (d > today) break; win++; if (yesSet.has(d)) hit++; } });
+    const yes90 = yes.filter((e) => e.date >= f90 && e.date <= today).length;
+    return {
+      me30: me30.length, her30: her30.length, meDays30: sum(me30), herDays30: sum(her30), me90: me90.length, her90: her90.length,
+      meKinds: kinds(me90, 'me'), herKinds: kinds(her90, 'her'), okShare, reactedN: reacted.length,
+      moodBase: base, moodAfterMe: avgOf(after), moodAfterMeN: after.length, moodAfterHer: avgOf(herAfter), moodAfterHerN: herAfter.length,
+      intimAfterMe: win ? hit / win : null, intimBase: yes90 / 90, intimAfterN: win,
+      lastMe: me90.length ? me90.map((a) => a.endDate || a.date).sort().pop() : null,
+    };
+  }
+  /** Вероятность, что она спокойно отпустит меня в дату date. */
+  function letGo(data, date, kind, withWhom) {
+    const today = todayIso();
+    const ab = data.absences || [];
+    const reasons = [];
+    const past = ab.filter((a) => a.who === 'me' && a.date < today && a.reaction);
+    let p = past.length >= 3 ? past.filter((a) => a.reaction === 'ok').length / past.length : 0.7;
+    reasons.push(past.length >= 3 ? 'спокойно отпускала в ' + Math.round(p * 100) + '% случаев' : 'истории реакций пока мало');
+    const recentMine = ab.filter((a) => a.who === 'me' && a.date >= addDays(date, -14) && a.date < date).length;
+    if (recentMine >= 2) { p -= 0.1 * (recentMine - 1); reasons.push('за 2 недели до этого уже ' + recentMine + ' ' + plural(recentMine, 'отлучка', 'отлучки', 'отлучек')); }
+    const me30 = ab.filter((a) => a.who === 'me' && a.date >= addDays(date, -30) && a.date < date).length;
+    const her30 = ab.filter((a) => a.who === 'her' && a.date >= addDays(date, -30) && a.date < date).length;
+    if (her30 >= me30 && her30 > 0) { p += 0.08; reasons.push('у неё за месяц отлучек не меньше'); }
+    else if (me30 - her30 >= 3) { p -= 0.08; reasons.push('за месяц вы уходили заметно чаще неё'); }
+    if (kind && withWhom) {
+      const same = ab.filter((a) => a.who === 'me' && a.kind === kind && (a.with || '').toLowerCase() === withWhom.toLowerCase() && a.date >= addDays(date, -10) && a.date < date).length;
+      if (same) { p -= 0.07; reasons.push('с этой компанией уже были недавно'); }
+    }
+    const f = forecast(data.moods, data.periods, data.profile, date);
+    if (f.score <= 2.6) { p -= 0.15; reasons.push('ожидается плохое настроение'); }
+    else if (f.score >= 4) { p += 0.05; reasons.push('ожидается хорошее настроение'); }
+    const cyc = cycleInfo(data.periods, data.profile, date);
+    if (cyc.known && cyc.phase === 'pms') { p -= 0.05; reasons.push('перед месячными'); }
+    const gifts = (data.gifts || []).filter((g) => g.date <= date && g.date >= addDays(date, -7)).length;
+    if (gifts) { p += 0.05; reasons.push('недавно был знак внимания'); }
+    if (absOn(ab, 'her', date)) { p = Math.max(p, 0.85); reasons.push('её в этот день и так не будет'); }
+    p = Math.max(0.05, Math.min(0.95, p));
+    return { p, reasons };
+  }
+  function bestDayToGo(data, from, n) {
+    let best = null;
+    for (let i = 0; i < (n || 7); i++) { const d = addDays(from, i); const r = letGo(data, d); if (!best || r.p > best.p + 0.001) best = { date: d, p: r.p }; }
+    return best;
+  }
+  /** Вероятность близости в дату: её обычная частота с поправками на фазу, день недели и настроение. */
+  function intimacyChance(data, date) {
+    const entries = (data.entries || []).filter((e) => e.type === 'yes');
+    const start = data.startDate || (entries.length ? entries.map((e) => e.date).sort()[0] : date);
+    const from = addDays(date, -180) > start ? addDays(date, -180) : start;
+    const span = Math.max(1, diffDays(date, from));
+    const daysSet = new Set(entries.filter((e) => e.date >= from && e.date < date).map((e) => e.date));
+    const base = daysSet.size / span;
+    if (span < 21 || daysSet.size < 3) return { p: null, reasons: ['мало данных: нужно 3 недели учёта'] };
+    let p = base; const reasons = ['обычно ' + Math.round(base * 100) + '% дней'];
+    const ph = phaseOn(data.periods, data.profile, date);
+    if (ph) {
+      let inPh = 0, phDays = 0;
+      for (let i = 1; i <= span; i++) { const d = addDays(date, -i); if (phaseOn(data.periods, data.profile, d) === ph) { phDays++; if (daysSet.has(d)) inPh++; } }
+      if (phDays >= 6) { const r = (inPh / phDays) / (base || 1); const adj = Math.max(0.2, Math.min(2.5, r)); p *= adj; if (Math.abs(adj - 1) > 0.2) reasons.push(PHASES[ph] + ': ' + (adj > 1 ? 'чаще' : 'реже') + ' обычного'); }
+      else if (ph === 'period') { p *= 0.3; reasons.push('месячные'); }
+    }
+    const wd = parse(date).getDay();
+    let wdDays = 0, wdHit = 0;
+    for (let i = 1; i <= span; i++) { const d = addDays(date, -i); if (parse(d).getDay() === wd) { wdDays++; if (daysSet.has(d)) wdHit++; } }
+    if (wdDays >= 4) { const r = Math.max(0.4, Math.min(2, (wdHit / wdDays) / (base || 1))); p *= Math.sqrt(r); if (Math.abs(r - 1) > 0.3) reasons.push('этот день недели: ' + (r > 1 ? 'чаще' : 'реже')); }
+    const f = forecast(data.moods, data.periods, data.profile, date);
+    const ms = moodStats(data.moods, data.periods, data.profile, date);
+    if (ms.base && f.score) { const r = Math.max(0.5, Math.min(1.5, f.score / ms.base)); p *= r; if (Math.abs(r - 1) > 0.1) reasons.push('настроение ' + (r > 1 ? 'выше' : 'ниже') + ' обычного'); }
+    if (absOn(data.absences, 'her', date) || absOn(data.absences, 'me', date)) { p *= 0.2; reasons.push('кто-то из вас в отъезде или занят'); }
+    return { p: Math.max(0.02, Math.min(0.95, p)), reasons };
+  }
+  /** Что стоит и чего не стоит делать сегодня. */
+  function doDont(data, date) {
+    const sg = suggestions(data, date);
+    const f = sg.forecast, c = sg.cycle;
+    const dos = sg.items.map((x) => x.title + '. ' + x.text);
+    const donts = [];
+    const sensitive = c.known && (c.phase === 'pms' || (c.phase === 'period' && c.day <= 2));
+    if (sensitive) { donts.push('Не планировать вечер без неё и насыщенные дела'); donts.push('Не начинать трудных разговоров о деньгах и планах'); }
+    if (f.score <= 2.6) { donts.push('Не уходить вечером без договорённости заранее'); donts.push('Не спорить по мелочам, лучше спросить, чем помочь'); }
+    const mine = (data.absences || []).filter((a) => a.who === 'me' && a.date >= addDays(date, -14) && a.date <= date).length;
+    if (mine >= 3) donts.push('Не планировать ещё одну отлучку на этой неделе');
+    const y = data.moods && data.moods[addDays(date, -1)];
+    if (y && (y.tags || []).includes('Ссора')) donts.push('Не возвращаться ко вчерашней ссоре с упрёками');
+    if (absOn(data.absences, 'her', date)) dos.unshift('Её сегодня нет: написать днём, встретить вечером');
+    return { dos: dos.slice(0, 4), donts: donts.slice(0, 4) };
+  }
+
   // ---------- шифрование: PBKDF2 → AES-GCM ----------
   const subtle = () => (root.crypto && root.crypto.subtle) || globalThis.crypto.subtle;
   const rnd = (n) => (root.crypto || globalThis.crypto).getRandomValues(new Uint8Array(n));
@@ -330,5 +448,5 @@
     return { key, salt, data: JSON.parse(new TextDecoder().decode(pt)) };
   }
 
-  root.Ritm = { iso, parse, addDays, diffDays, todayIso, human, plural, fmt, MONTHS, MONTHS_SHORT, MONTHS_GEN, stats, cycleInfo, PHASES, phaseOn, predictedPeriodDays, actualPeriodDays, moodStats, forecast, moodLabel, MOOD_LABEL, upcoming, onThisDay, togetherFor, suggestions, nextOccurrence, deriveKey, seal, open, rnd };
+  root.Ritm = { iso, parse, addDays, diffDays, todayIso, human, plural, fmt, MONTHS, MONTHS_SHORT, MONTHS_GEN, stats, cycleInfo, PHASES, phaseOn, predictedPeriodDays, actualPeriodDays, moodStats, forecast, moodLabel, MOOD_LABEL, upcoming, onThisDay, togetherFor, suggestions, nextOccurrence, ABS_KIND, absDays, absOn, absenceStats, letGo, bestDayToGo, intimacyChance, doDont, deriveKey, seal, open, rnd };
 })(typeof window !== 'undefined' ? window : globalThis);
